@@ -1,23 +1,21 @@
-// Package stillfile watches small regular files by polling their paths.
+// Package stillfile watches small regular files or caller-supplied byte samples.
 // Readers keep the last valid snapshot while a replacement is incomplete,
 // missing, too large or rejected by the application's decoder.
 package stillfile
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
-	"sync"
 	"time"
 )
 
 var (
-	// ErrInvalidOptions means Interval or MaxBytes was not positive.
-	ErrInvalidOptions = errors.New("stillfile: Interval and MaxBytes must be positive")
+	// ErrInvalidOptions means a required interval or size limit was not positive.
+	ErrInvalidOptions = errors.New("stillfile: required size limits and polling intervals must be positive")
 	// ErrTooLarge means the file exceeded the configured byte limit.
 	ErrTooLarge = errors.New("stillfile: file exceeds MaxBytes")
 	// ErrNotRegular means the path did not refer to a regular file.
@@ -41,9 +39,7 @@ type Event struct {
 // Live holds a versioned snapshot. Obtain it from [Watch] and do not copy it.
 // Its methods are safe to call concurrently.
 type Live[T any] struct {
-	mu      sync.RWMutex
-	value   T
-	version uint64
+	observer *Observer[T]
 
 	changes chan Event
 	cancel  context.CancelFunc
@@ -65,7 +61,7 @@ func Watch[T any](ctx context.Context, path string, decode func([]byte) (T, erro
 		return nil, ErrInvalidOptions
 	}
 	if decode == nil {
-		return nil, errors.New("stillfile: nil decoder")
+		return nil, errNoDecoder
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -75,7 +71,7 @@ func Watch[T any](ctx context.Context, path string, decode func([]byte) (T, erro
 	if err != nil {
 		return nil, err
 	}
-	initial, err := decode(bytes.Clone(data))
+	observer, err := NewObserver(data, decode, opts.MaxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("stillfile: decode %q: %w", path, err)
 	}
@@ -85,15 +81,12 @@ func Watch[T any](ctx context.Context, path string, decode func([]byte) (T, erro
 
 	ctx, cancel := context.WithCancel(ctx)
 	live := &Live[T]{
-		value: initial, version: 1,
-		changes: make(chan Event, 1),
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		observer: observer,
+		changes:  make(chan Event, 1),
+		cancel:   cancel,
+		done:     make(chan struct{}),
 	}
-	m := monitor[T]{
-		live: live, path: path, decode: decode,
-		maxBytes: opts.MaxBytes, accepted: data,
-	}
+	m := monitor[T]{live: live, path: path}
 	go m.run(ctx, opts.Interval)
 	return live, nil
 }
@@ -102,9 +95,7 @@ func Watch[T any](ctx context.Context, path string, decode func([]byte) (T, erro
 // a shallow copy. Treat any shared maps, slices or pointers as read-only.
 // The final value remains available after Close.
 func (l *Live[T]) Current() (T, uint64) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	return l.value, l.version
+	return l.observer.Current()
 }
 
 // Changes returns one shared channel with room for the latest event.
@@ -123,15 +114,9 @@ func (l *Live[T]) Close() {
 	<-l.done
 }
 
-// All mutable fields in monitor belong exclusively to the worker.
 type monitor[T any] struct {
-	live     *Live[T]
-	path     string
-	decode   func([]byte) (T, error)
-	maxBytes int64
-	accepted []byte
-	pending  []byte
-	observed bool
+	live *Live[T]
+	path string
 }
 
 func (m *monitor[T]) run(ctx context.Context, interval time.Duration) {
@@ -154,44 +139,26 @@ func (m *monitor[T]) run(ctx context.Context, interval time.Duration) {
 }
 
 func (m *monitor[T]) poll(ctx context.Context) {
-	data, err := read(m.path, m.maxBytes)
-	if err != nil || bytes.Equal(data, m.accepted) {
-		m.pending, m.observed = nil, false
-		if err != nil && ctx.Err() == nil {
+	o := m.live.observer
+	data, err := read(m.path, o.maxBytes)
+	if err != nil {
+		o.Reset()
+		if ctx.Err() == nil {
 			m.live.report(err)
 		}
 		return
 	}
-	if !m.observed || !bytes.Equal(m.pending, data) {
-		m.pending, m.observed = data, true
-		return
-	}
-
-	// Start a fresh observation pair even after a failed decode.
-	m.pending, m.observed = nil, false
-	if ctx.Err() != nil {
-		return
-	}
-	next, err := m.decode(bytes.Clone(data))
-	if ctx.Err() != nil {
-		return
-	}
-	if err != nil {
+	changed, err := o.observe(ctx, data)
+	if err != nil && ctx.Err() == nil {
 		m.live.report(fmt.Errorf("stillfile: decode %q: %w", m.path, err))
-		return
+	} else if changed {
+		m.live.report(nil)
 	}
-	m.accepted = data
-	m.live.mu.Lock()
-	m.live.value = next
-	m.live.version++
-	m.live.mu.Unlock()
-	m.live.report(nil)
 }
 
 func (l *Live[T]) report(err error) {
-	l.mu.RLock()
-	ev := Event{Version: l.version, Err: err}
-	l.mu.RUnlock()
+	_, version := l.Current()
+	ev := Event{Version: version, Err: err}
 
 	select {
 	case l.changes <- ev:

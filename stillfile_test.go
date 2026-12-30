@@ -79,17 +79,19 @@ func TestInitialRead(t *testing.T) {
 // Step the real poller manually so transient file states are deterministic.
 func TestStableSnapshots(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "counter")
-	cfg := &Live[int]{value: 1, version: 1, changes: make(chan Event, 1)}
 	calls := 0
-	m := monitor[int]{
-		path: path, maxBytes: 2, accepted: []byte("1"), live: cfg,
-		decode: func(b []byte) (int, error) {
-			calls++
-			n, err := number(b)
-			b[0] = '!' // Mutation must not affect the accepted bytes.
-			return n, err
-		},
+	observer, err := NewObserver([]byte("1"), func(b []byte) (int, error) {
+		calls++
+		n, err := number(b)
+		b[0] = '!' // Mutation must not affect the accepted bytes.
+		return n, err
+	}, 2)
+	if err != nil {
+		t.Fatal(err)
 	}
+	calls = 0
+	cfg := &Live[int]{observer: observer, changes: make(chan Event, 1)}
+	m := monitor[int]{path: path, live: cfg}
 	poll := func() { m.poll(context.Background()) }
 	check := func(want int, version uint64) {
 		t.Helper()
@@ -160,11 +162,12 @@ func TestStableSnapshots(t *testing.T) {
 func TestEmptyFileCanBeStable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "message")
 	write(t, path, "")
-	cfg := &Live[string]{value: "old", version: 1, changes: make(chan Event, 1)}
-	m := monitor[string]{
-		live: cfg, path: path, maxBytes: 1, accepted: []byte("old"),
-		decode: func(b []byte) (string, error) { return string(b), nil },
+	observer, err := NewObserver([]byte("old"), func(b []byte) (string, error) { return string(b), nil }, 3)
+	if err != nil {
+		t.Fatal(err)
 	}
+	cfg := &Live[string]{observer: observer, changes: make(chan Event, 1)}
+	m := monitor[string]{path: path, live: cfg}
 	m.poll(context.Background())
 	if _, ver := cfg.Current(); ver != 1 {
 		t.Fatal("published on the first observation")
