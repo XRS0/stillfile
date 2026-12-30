@@ -2,7 +2,7 @@
 
 <h3 align="center">Keep the last good configuration live.</h3>
 
-<p align="center"><strong><a href="https://xrs0.github.io/stillfile/">Try in browser</a></strong> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="examples/config/main.go">Go example</a> &nbsp; · &nbsp; <a href="https://pkg.go.dev/github.com/XRS0/stillfile">Go reference</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/stillfile/releases/tag/v0.2.0">v0.2.0</a></p>
+<p align="center"><strong><a href="https://xrs0.github.io/stillfile/">Try in browser</a></strong> &nbsp; · &nbsp; <a href="https://github.com/XRS0/stillfile/releases/download/v0.2.0/stillfile.html">Offline HTML</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="examples/config/main.go">Go example</a> &nbsp; · &nbsp; <a href="https://pkg.go.dev/github.com/XRS0/stillfile">Go reference</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/stillfile/releases/tag/v0.2.0">v0.2.0</a></p>
 
 A file can disappear, contain half a JSON document or fail validation during a save. Readers keep the last valid snapshot until the replacement settles.
 
